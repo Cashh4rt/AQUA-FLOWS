@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AquaFlow - Admin</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="topbar">
+  <div class="row">
+    <div>
+      <h2>🏭 <span id="station">Admin</span></h2>
+      <p id="who"></p>
+    </div>
+    <button class="logout" onclick="logout()">Logout</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="stats">
+    <div class="stat"><small>Sales today</small><span id="k-today">₱0</span><em id="k-today-n"></em></div>
+    <div class="stat"><small>Sales this month</small><span id="k-month">₱0</span><em id="k-month-n"></em></div>
+    <div class="stat"><small>Sales this year</small><span id="k-year">₱0</span><em id="k-year-n"></em></div>
+    <div class="stat"><small>Open orders</small><span id="k-open">0</span><em id="k-unpaid"></em></div>
+  </div>
+
+  <div class="nav" id="nav">
+    <button data-t="orders" class="active">Orders</button>
+    <button data-t="sales">Sales tracker</button>
+    <button data-t="year">Year sales</button>
+    <button data-t="analytics">Analytics</button>
+    <button data-t="prices">Prices</button>
+  </div>
+
+  <!-- ORDERS -->
+  <div class="card" id="t-orders">
+    <h3>Customer orders</h3>
+    <div class="filters" id="filters"></div>
+    <div id="list"></div>
+  </div>
+
+  <!-- SALES TRACKER -->
+  <div id="t-sales" hidden>
+    <div class="card">
+      <h3>Sales tracker</h3>
+      <p class="hint">Delivered orders count as sales, dated by delivery.</p>
+      <div class="toolbar">
+        <select id="range">
+          <option value="today">Today</option>
+          <option value="week">Last 7 days</option>
+          <option value="month" selected>This month</option>
+          <option value="year">This year</option>
+          <option value="all">All time</option>
+        </select>
+        <select id="payf">
+          <option value="all">Paid and unpaid</option>
+          <option value="paid">Paid only</option>
+          <option value="unpaid">Unpaid only</option>
+        </select>
+        <span class="grow"></span>
+        <button class="btn small ghost" id="csvBtn">Export CSV</button>
+      </div>
+      <div class="stats" style="margin-bottom:0" id="salesKpi"></div>
+    </div>
+    <div class="card"><div class="tablewrap" id="salesTable"></div></div>
+  </div>
+
+  <!-- YEAR SALES -->
+  <div id="t-year" hidden>
+    <div class="card">
+      <div class="toolbar" style="margin-top:0">
+        <h3 class="grow">Year sales</h3>
+        <select id="yearSel"></select>
+      </div>
+      <div class="stats" style="margin-bottom:14px" id="yearKpi"></div>
+      <div class="chartbox"><canvas id="ch-year"></canvas></div>
+    </div>
+    <div class="card"><h3>Month by month</h3><div class="tablewrap" id="monthTable"></div></div>
+  </div>
+
+  <!-- ANALYTICS -->
+  <div id="t-analytics" hidden>
+    <div class="stats" id="anKpi"></div>
+    <div class="card"><h3>Revenue, last 30 days</h3><div class="chartbox"><canvas id="ch-30"></canvas></div></div>
+    <div class="grid2">
+      <div class="card"><h3>Revenue by product</h3><div class="chartbox"><canvas id="ch-prod"></canvas></div></div>
+      <div class="card"><h3>Busiest days to order</h3><div class="chartbox"><canvas id="ch-dow"></canvas></div></div>
+    </div>
+    <div class="card"><h3>Top customers</h3><div class="tablewrap" id="topCust"></div></div>
+  </div>
+
+  <!-- PRICES -->
+  <div class="card" id="t-prices" hidden>
+    <h3>Prices</h3>
+    <p class="hint">Customers see these prices when they order. Past orders keep the price they were placed at.</p>
+    <div class="pricegrid">
+      <div><label>Refill (per gallon)</label><input id="p-refill" type="number" min="0" step="0.5"></div>
+      <div><label>New gallon (with container)</label><input id="p-new" type="number" min="0" step="0.5"></div>
+      <div><label>Mineral water (per bottle / case)</label><input id="p-mineral" type="number" min="0" step="0.5"></div>
+    </div>
+    <button class="btn" id="savePrices">Save prices</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="config.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const DAYS = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+const BLUE = "#0077b6", AQUA = "#00b4d8", DEEP = "#03396c";
+let me, st = {}, all = [], filter = "all", tab = "orders", charts = {};
+let year = new Date().getFullYear();
+
+/* ---------- helpers ---------- */
+const tot = o => +o.total > 0 ? +o.total : o.quantity * priceFor(st, o.product);
+const sd = o => new Date(o.delivered_at || o.created_at);
+const sales = () => all.filter(o => o.status === "delivered");
+const sum = a => a.reduce((s, o) => s + tot(o), 0);
+const isPaid = o => o.payment_status === "paid";
+const sameDay = (a, b) => a.toDateString() === b.toDateString();
+const sameMonth = (a, b) => a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear();
+const cnt = n => n + (n === 1 ? " order" : " orders");
+const stat = (label, value, note = "") => `<div class="stat"><small>${label}</small><span>${value}</span>${note ? `<em>${note}</em>` : ""}</div>`;
+function mk(id, cfg) {
+  if (charts[id]) charts[id].destroy();
+  cfg.options = Object.assign({ responsive: true, maintainAspectRatio: false }, cfg.options || {});
+  charts[id] = new Chart($(id), cfg);
+}
+const moneyAxis = { ticks: { callback: v => "₱" + v.toLocaleString() }, beginAtZero: true };
+
+/* ---------- top KPIs ---------- */
+function renderKpis() {
+  const now = new Date(), s = sales();
+  const d = s.filter(o => sameDay(sd(o), now));
+  const m = s.filter(o => sameMonth(sd(o), now));
+  const y = s.filter(o => sd(o).getFullYear() === now.getFullYear());
+  $("k-today").textContent = peso(sum(d));  $("k-today-n").textContent = cnt(d.length);
+  $("k-month").textContent = peso(sum(m));  $("k-month-n").textContent = cnt(m.length);
+  $("k-year").textContent = peso(sum(y));   $("k-year-n").textContent = cnt(y.length);
+  const open = all.filter(o => o.status !== "delivered");
+  $("k-open").textContent = open.length;
+  const unpaid = s.filter(o => !isPaid(o));
+  $("k-unpaid").textContent = unpaid.length ? peso(sum(unpaid)) + " to collect" : "All paid";
+  $("k-unpaid").style.color = unpaid.length ? "#b9770e" : "";
+}
+
+/* ---------- orders tab ---------- */
+function drawFilters() {
+  $("filters").innerHTML = ["all", ...STATUSES].map(f =>
+    `<button class="${f === filter ? "active" : ""}" data-f="${f}">${f}${f === "all" ? " (" + all.length + ")" : " (" + all.filter(o => o.status === f).length + ")"}</button>`).join("");
+  $("filters").querySelectorAll("button").forEach(b => b.onclick = () => { filter = b.dataset.f; drawFilters(); renderOrders(); });
+}
+function renderOrders() {
+  const rows = filter === "all" ? all : all.filter(o => o.status === filter);
+  if (!rows.length) { $("list").innerHTML = '<div class="empty">No orders here yet 💧</div>'; return; }
+  $("list").innerHTML = rows.map(o => {
+    const c = o.profiles || {};
+    const opts = STATUSES.map(s => `<option value="${s}" ${s === o.status ? "selected" : ""}>${s}</option>`).join("");
+    const pay = isPaid(o) ? "paid" : "unpaid";
+    return `<div class="order">
+      <div class="head"><b>${esc(c.full_name || "Customer")}</b><span class="badge b-${o.status}">${o.status}</span></div>
+      <div class="meta">📞 ${esc(c.phone)} &bull; 📍 ${esc(c.address)}<br>
+      <b>${esc(o.product)}</b> &times; ${o.quantity} &bull; Empty gallons: ${o.empty_gallons}<br>
+      ${o.notes ? "Note: " + esc(o.notes) + "<br>" : ""}${new Date(o.created_at).toLocaleString()}</div>
+      <div class="head" style="margin-top:8px"><span class="price">${peso(tot(o))}</span><span class="badge b-${pay}">${pay}</span></div>
+      <div class="statusbox">
+        <div><label>Delivery status</label>
+        <select onchange="setStatus('${o.id}', this.value)">${opts}</select></div>
+        <div><label>Payment</label>
+        <select onchange="setPay('${o.id}', this.value)">
+          <option value="unpaid" ${pay === "unpaid" ? "selected" : ""}>unpaid</option>
+          <option value="paid" ${pay === "paid" ? "selected" : ""}>paid</option>
+        </select></div>
+      </div>
+    </div>`;
+  }).join("");
+}
+async function setStatus(id, status) {
+  const o = all.find(x => x.id === id) || {};
+  const patch = { status, delivered_at: status === "delivered" ? (o.delivered_at || new Date().toISOString()) : null };
+  const { error } = await db.from("orders").update(patch).eq("id", id);
+  if (error) return toast(error.message);
+  toast("Status updated to " + status);
+  load();
+}
+async function setPay(id, payment_status) {
+  const { error } = await db.from("orders").update({ payment_status }).eq("id", id);
+  if (error) return toast(error.message);
+  toast("Marked " + payment_status);
+  load();
+}
+
+/* ---------- sales tracker tab ---------- */
+function salesInRange() {
+  const now = new Date(), r = $("range").value, p = $("payf").value;
+  return sales().filter(o => {
+    const d = sd(o);
+    const okR = r === "today" ? sameDay(d, now)
+      : r === "week" ? now - d <= 7 * 864e5 && d <= now
+      : r === "month" ? sameMonth(d, now)
+      : r === "year" ? d.getFullYear() === now.getFullYear() : true;
+    const okP = p === "all" || (p === "paid") === isPaid(o);
+    return okR && okP;
+  }).sort((a, b) => sd(b) - sd(a));
+}
+function renderSales() {
+  const rows = salesInRange();
+  const paid = rows.filter(isPaid), unpaid = rows.filter(o => !isPaid(o));
+  const units = rows.reduce((s, o) => s + o.quantity, 0);
+  $("salesKpi").innerHTML = stat("Revenue", peso(sum(rows)), cnt(rows.length))
+    + stat("Collected", peso(sum(paid)), cnt(paid.length))
+    + stat("To collect", peso(sum(unpaid)), cnt(unpaid.length))
+    + stat("Units sold", units.toLocaleString());
+  if (!rows.length) { $("salesTable").innerHTML = '<div class="empty">No sales in this range yet.</div>'; return; }
+  $("salesTable").innerHTML = `<table><thead><tr><th>Date</th><th>Customer</th><th>Product</th><th class="num">Qty</th><th class="num">Total</th><th>Payment</th></tr></thead><tbody>`
+    + rows.map(o => `<tr><td>${sd(o).toLocaleDateString()}</td><td>${esc((o.profiles || {}).full_name || "Customer")}</td>
+      <td>${esc(o.product.split(" (")[0])}</td><td class="num">${o.quantity}</td><td class="num">${peso(tot(o))}</td>
+      <td><span class="badge b-${isPaid(o) ? "paid" : "unpaid"}">${isPaid(o) ? "paid" : "unpaid"}</span></td></tr>`).join("")
+    + `</tbody><tfoot><tr><td colspan="3">Total</td><td class="num">${units}</td><td class="num">${peso(sum(rows))}</td><td></td></tr></tfoot></table>`;
+}
+$("range").onchange = $("payf").onchange = renderSales;
+$("csvBtn").onclick = () => {
+  const rows = salesInRange();
+  if (!rows.length) return toast("No sales to export");
+  const q = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+  const csv = [["Date", "Customer", "Phone", "Product", "Quantity", "Total", "Payment"].join(",")]
+    .concat(rows.map(o => { const c = o.profiles || {};
+      return [sd(o).toLocaleDateString(), c.full_name, c.phone, o.product, o.quantity, tot(o), o.payment_status || "unpaid"].map(q).join(","); })).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = "aquaflow-sales-" + new Date().toISOString().slice(0, 10) + ".csv";
+  a.click();
+};
+
+/* ---------- year sales tab ---------- */
+function renderYear() {
+  const s = sales();
+  const years = [...new Set([new Date().getFullYear(), ...s.map(o => sd(o).getFullYear())])].sort((a, b) => b - a);
+  $("yearSel").innerHTML = years.map(y => `<option ${y === year ? "selected" : ""}>${y}</option>`).join("");
+  const ys = s.filter(o => sd(o).getFullYear() === year);
+  const prev = s.filter(o => sd(o).getFullYear() === year - 1);
+  const rev = Array(12).fill(0), n = Array(12).fill(0), pr = Array(12).fill(0);
+  ys.forEach(o => { rev[sd(o).getMonth()] += tot(o); n[sd(o).getMonth()]++; });
+  prev.forEach(o => { pr[sd(o).getMonth()] += tot(o); });
+  const total = rev.reduce((a, b) => a + b, 0), prevTotal = pr.reduce((a, b) => a + b, 0);
+  const best = rev.indexOf(Math.max(...rev));
+  const active = rev.filter(v => v > 0).length;
+  const growth = prevTotal > 0 ? ((total - prevTotal) / prevTotal * 100).toFixed(1) + "% vs " + (year - 1) : "No " + (year - 1) + " data";
+  $("yearKpi").innerHTML = stat("Total " + year, peso(total), growth)
+    + stat("Best month", total ? MONTHS[best] : "-", total ? peso(rev[best]) : "")
+    + stat("Average per month", peso(active ? total / active : 0), active + " active months")
+    + stat("Orders delivered", ys.length);
+  mk("ch-year", { type: "bar", data: { labels: MONTHS, datasets: [
+    { label: String(year), data: rev, backgroundColor: BLUE, borderRadius: 6 },
+    { label: String(year - 1), data: pr, backgroundColor: "#bfeaff", borderRadius: 6 }] },
+    options: { scales: { y: moneyAxis }, plugins: { tooltip: { callbacks: { label: c => c.dataset.label + ": " + peso(c.parsed.y) } } } } });
+  const mx = Math.max(...rev, 1);
+  $("monthTable").innerHTML = `<table><thead><tr><th>Month</th><th class="num">Orders</th><th class="num">Revenue</th><th></th></tr></thead><tbody>`
+    + MONTHS.map((m, i) => `<tr><td>${m}</td><td class="num">${n[i]}</td><td class="num">${peso(rev[i])}</td>
+      <td><div class="bar"><i style="width:${rev[i] / mx * 100}%"></i></div></td></tr>`).join("")
+    + `</tbody><tfoot><tr><td>Total</td><td class="num">${ys.length}</td><td class="num">${peso(total)}</td><td></td></tr></tfoot></table>`;
+}
+$("yearSel").onchange = () => { year = +$("yearSel").value; renderYear(); };
+
+/* ---------- analytics tab ---------- */
+function renderAnalytics() {
+  const s = sales(), total = sum(s);
+  const byClient = {};
+  s.forEach(o => { const k = o.client_id; (byClient[k] = byClient[k] || { name: (o.profiles || {}).full_name || "Customer", rev: 0, n: 0, units: 0 });
+    byClient[k].rev += tot(o); byClient[k].n++; byClient[k].units += o.quantity; });
+  const custs = Object.values(byClient);
+  const repeat = custs.filter(c => c.n >= 2).length;
+  const empties = s.reduce((a, o) => a + (o.empty_gallons || 0), 0);
+  $("anKpi").innerHTML = stat("Average order", peso(s.length ? total / s.length : 0), cnt(s.length) + " delivered")
+    + stat("Paying customers", custs.length)
+    + stat("Repeat customers", custs.length ? Math.round(repeat / custs.length * 100) + "%" : "0%", repeat + " ordered 2+ times")
+    + stat("Empty gallons returned", empties.toLocaleString());
+
+  const days = [...Array(30)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 29 + i); return d; });
+  const dayRev = days.map(d => sum(s.filter(o => sameDay(sd(o), d))));
+  mk("ch-30", { type: "line", data: { labels: days.map(d => d.getDate() + " " + MONTHS[d.getMonth()]),
+    datasets: [{ label: "Revenue", data: dayRev, borderColor: BLUE, backgroundColor: "rgba(0,180,216,.15)", fill: true, tension: .35, pointRadius: 2 }] },
+    options: { scales: { y: moneyAxis }, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => peso(c.parsed.y) } } } } });
+
+  const prods = ["Refill", "New Gallon", "Mineral Water"].map(p => sum(s.filter(o => o.product.startsWith(p))));
+  mk("ch-prod", { type: "doughnut", data: { labels: ["Refill", "New gallon", "Mineral water"],
+    datasets: [{ data: prods, backgroundColor: [BLUE, AQUA, DEEP] }] },
+    options: { plugins: { tooltip: { callbacks: { label: c => c.label + ": " + peso(c.parsed) } } } } });
+
+  const dow = Array(7).fill(0);
+  all.forEach(o => dow[new Date(o.created_at).getDay()]++);
+  mk("ch-dow", { type: "bar", data: { labels: DAYS, datasets: [{ label: "Orders", data: dow, backgroundColor: AQUA, borderRadius: 6 }] },
+    options: { scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { display: false } } } });
+
+  const top = custs.sort((a, b) => b.rev - a.rev).slice(0, 5);
+  $("topCust").innerHTML = top.length ? `<table><thead><tr><th>Customer</th><th class="num">Orders</th><th class="num">Units</th><th class="num">Spent</th></tr></thead><tbody>`
+    + top.map(c => `<tr><td>${esc(c.name)}</td><td class="num">${c.n}</td><td class="num">${c.units}</td><td class="num">${peso(c.rev)}</td></tr>`).join("") + "</tbody></table>"
+    : '<div class="empty">Top customers appear after the first delivered order.</div>';
+}
+
+/* ---------- prices tab ---------- */
+function fillPrices() { ["refill", "new", "mineral"].forEach(k => $("p-" + k).value = priceFor(st, k)); }
+$("savePrices").onclick = async () => {
+  const patch = {};
+  for (const k of ["refill", "new", "mineral"]) {
+    const v = parseFloat($("p-" + k).value);
+    if (isNaN(v) || v < 0) return toast("Enter a valid price for every product");
+    patch["price_" + k] = v;
+  }
+  const { error } = await db.from("stations").update(patch).eq("id", me.station_id);
+  if (error) return toast(error.message);
+  Object.assign(st, patch);
+  toast("Prices saved");
+  renderAll();
+};
+
+/* ---------- tabs & loading ---------- */
+function renderAll() {
+  renderKpis();
+  if (tab === "orders") { drawFilters(); renderOrders(); }
+  if (tab === "sales") renderSales();
+  if (tab === "year") renderYear();
+  if (tab === "analytics") renderAnalytics();
+  if (tab === "prices") fillPrices();
+}
+$("nav").querySelectorAll("button").forEach(b => b.onclick = () => {
+  tab = b.dataset.t;
+  $("nav").querySelectorAll("button").forEach(x => x.classList.toggle("active", x === b));
+  ["orders", "sales", "year", "analytics", "prices"].forEach(t => $("t-" + t).hidden = t !== tab);
+  renderAll();
+});
+
+async function load() {
+  const { data, error } = await db.from("orders")
+    .select("*, profiles(full_name, phone, address)")
+    .eq("station_id", me.station_id)
+    .order("created_at", { ascending: false });
+  if (error) toast(error.message);
+  all = data || [];
+  renderAll();
+}
+
+(async () => {
+  me = await requireRole("admin");
+  if (!me) return;
+  $("who").textContent = "Admin: " + me.full_name;
+  const { data } = await db.from("stations").select("*").eq("id", me.station_id).single();
+  if (data) { st = data; $("station").textContent = st.name; }
+  await load();
+  db.channel("admin-orders").on("postgres_changes",
+    { event: "*", schema: "public", table: "orders" }, load).subscribe();
+})();
+</script>
+</body>
+</html>

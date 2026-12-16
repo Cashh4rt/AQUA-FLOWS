@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AquaFlow - Customer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="topbar">
+  <div class="row">
+    <div>
+      <h2>💧 Hello, <span id="who">...</span></h2>
+      <p id="addr"></p>
+    </div>
+    <button class="logout" onclick="logout()">Logout</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="card">
+    <h3>Order water</h3>
+    <p class="hint" id="stationName"></p>
+    <label>What do you need?</label>
+    <select id="product"></select>
+    <label>How many gallons / items?</label>
+    <input id="qty" type="number" min="1" value="1">
+    <label>How many empty gallons do you have?</label>
+    <input id="empty" type="number" min="0" value="0">
+    <label>Notes (optional)</label>
+    <textarea id="notes" placeholder="Preferred delivery time, landmarks..."></textarea>
+    <div class="total-line"><span>Estimated total</span><strong id="est">₱0</strong></div>
+    <button class="btn" id="sendBtn">Send order</button>
+  </div>
+
+  <div class="card">
+    <h3>My orders</h3>
+    <div id="list"></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const PRODUCTS = ["Refill (bring back empty gallons)", "New Gallon (with container)", "Mineral Water (bottled / case)"];
+let me, station = {};
+
+function drawProducts() {
+  $("product").innerHTML = PRODUCTS.map(p =>
+    `<option value="${esc(p)}">${esc(p)} - ${peso(priceFor(station, p))}</option>`).join("");
+  estimate();
+}
+function estimate() {
+  const q = Math.max(parseInt($("qty").value) || 0, 0);
+  $("est").textContent = peso(q * priceFor(station, $("product").value));
+}
+$("product").onchange = estimate;
+$("qty").oninput = estimate;
+
+async function load() {
+  const { data } = await db.from("orders").select("*")
+    .eq("client_id", me.id).order("created_at", { ascending: false });
+  if (!data || !data.length) { $("list").innerHTML = '<div class="empty">No orders yet. Place your first order above 💧</div>'; return; }
+  $("list").innerHTML = data.map(o => {
+    const idx = STATUSES.indexOf(o.status);
+    const steps = STATUSES.map((s, i) => `<div class="step ${i <= idx ? "done" : ""}">${s}</div>`).join("");
+    const total = +o.total > 0 ? +o.total : o.quantity * priceFor(station, o.product);
+    const pay = o.payment_status === "paid" ? "paid" : "unpaid";
+    return `<div class="order">
+      <div class="head"><b>${esc(o.product)}</b><span class="badge b-${o.status}">${o.status}</span></div>
+      <div class="meta">Quantity: ${o.quantity} &bull; Empty gallons: ${o.empty_gallons}<br>
+      ${o.notes ? "Note: " + esc(o.notes) + "<br>" : ""}${new Date(o.created_at).toLocaleString()}</div>
+      <div class="head" style="margin-top:10px"><span class="price">${peso(total)}</span><span class="badge b-${pay}">${pay}</span></div>
+      <div class="track">${steps}</div>
+    </div>`;
+  }).join("");
+}
+
+$("sendBtn").onclick = async () => {
+  const qty = parseInt($("qty").value) || 0;
+  if (qty < 1) return toast("Enter a quantity of at least 1");
+  const product = $("product").value;
+  const unit = priceFor(station, product);
+  const { error } = await db.from("orders").insert({
+    client_id: me.id,
+    station_id: me.station_id,
+    product,
+    quantity: qty,
+    empty_gallons: parseInt($("empty").value) || 0,
+    notes: $("notes").value.trim(),
+    unit_price: unit,
+    total: unit * qty,
+    payment_status: "unpaid"
+  });
+  if (error) return toast(error.message);
+  $("notes").value = "";
+  toast("Order sent to your station!");
+  load();
+};
+
+(async () => {
+  me = await requireRole("client");
+  if (!me) return;
+  $("who").textContent = me.full_name;
+  $("addr").textContent = "📍 " + (me.address || "");
+  const { data: st } = await db.from("stations").select("*").eq("id", me.station_id).single();
+  station = st || {};
+  $("stationName").textContent = station.name ? "Station: " + station.name : "";
+  drawProducts();
+  load();
+  db.channel("my-orders").on("postgres_changes",
+    { event: "*", schema: "public", table: "orders" }, load).subscribe();
+})();
+</script>
+</body>
+</html>
